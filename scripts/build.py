@@ -227,12 +227,18 @@ def windows_args():
         write_changed(setup, code.replace(original, replacement).encode())
     elif replacement not in code:
         raise RuntimeError("Chromium's Windows SDK selection changed; review the SDK override.")
-    # Chromium's explicit-install branch supplies a list to exec_script's string
-    # argument vector. Static-CRT PDFium needs no copied runtime directories.
+    # Use the system runtime directories, as Chromium does for local installs.
+    # GN requires a string here and drops empty arguments on Windows.
     studio_config = PDFIUM / "build/config/win/visual_studio_version.gni"
     code = studio_config.read_text(encoding="utf-8")
-    write_changed(studio_config, code.replace("visual_studio_runtime_dirs = []",
-                                             'visual_studio_runtime_dirs = ""').encode())
+    runtime_dirs = ";".join((Path(os.environ["SystemRoot"]) / name).as_posix()
+                            for name in ("System32", "SysWOW64"))
+    runtime_assignment = f"visual_studio_runtime_dirs = {json.dumps(runtime_dirs)}"
+    for original in ("visual_studio_runtime_dirs = []", 'visual_studio_runtime_dirs = ""'):
+        code = code.replace(original, runtime_assignment)
+    if runtime_assignment not in code:
+        raise RuntimeError("Chromium's runtime directory selection changed; review the override.")
+    write_changed(studio_config, code.encode())
     os.environ["SOURCE_DATE_EPOCH"] = run(["git", "show", "-s", "--format=%ct", "HEAD"], capture=True).strip()
     values = {
         "visual_studio_path": Path(installation).as_posix(),
