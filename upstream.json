@@ -1,0 +1,8 @@
+{
+  "repository": "https://pdfium.googlesource.com/pdfium.git",
+  "revision": "66ed17ef8fa00526ba3e2633361b6cc312321dc9",
+  "chromium_branch": "8179",
+  "archive_sha256": "1b2278a5e201147e4e0cce789c23a0f0e137fe30319604207f1742df99265f34",
+  "depot_tools_revision": "96a7c1418eedaa6bea333a8941e8a0078681b4d0",
+  "depot_tools_archive_sha256": "fc405d6b565ce56755e2930fd74f6e381fc9672f2b437fae826631f983c38119"
+}

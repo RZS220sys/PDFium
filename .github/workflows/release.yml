@@ -1,0 +1,153 @@
+name: Build PDFium release
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - source/**
+      - config/**
+      - scripts/**
+      - upstream.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: pdfium-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Prepare release
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      published: ${{ steps.release.outputs.published }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Create or reuse the draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch=$(python -c 'import json; print(json.load(open("upstream.json"))["chromium_branch"])')
+          tag="pdfium-${branch}-${GITHUB_SHA:0:12}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --json isDraft > release.json; then
+            published=$(python -c 'import json; print(str(not json.load(open("release.json"))["isDraft"]).lower())')
+          else
+            python -c 'import json; p=json.load(open("upstream.json")); print("PDFium upstream: " + p["revision"] + "\n\nWindows x64 and Android ARM64 shared libraries, public headers, licenses and SHA-256 checksums. JavaScript and XFA disabled.")' > release-notes.txt
+            gh release create "$tag" --target "$GITHUB_SHA" --draft \
+              --title "PDFium ${branch} (${GITHUB_SHA:0:12})" --notes-file release-notes.txt
+            published=false
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: release
+    if: needs.release.outputs.published != 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2025
+          - target: android-arm64
+            runner: ubuntu-24.04
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      DEPOT_TOOLS_UPDATE: '0'
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+      DEPOT_TOOLS_METRICS: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Calculate cache identities
+        id: keys
+        run: python scripts/build.py keys '${{ matrix.target }}'
+
+      - name: Restore upstream dependencies and toolchains
+        id: dependencies
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local-build/depot_tools
+            .local-build/workspace
+          key: ${{ steps.keys.outputs.dependency_key }}
+          restore-keys: ${{ steps.keys.outputs.dependency_prefix }}
+      - name: Prepare the vendored source and pinned dependencies
+        run: python scripts/build.py prepare '${{ matrix.target }}'
+      - name: Save synchronized dependencies
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local-build/depot_tools
+            .local-build/workspace
+          key: ${{ steps.keys.outputs.dependency_key }}
+
+      - name: Restore incremental compiler output
+        id: objects
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .local-build/output
+          key: ${{ steps.keys.outputs.object_key }}
+          restore-keys: ${{ steps.keys.outputs.object_prefix }}
+      - name: Build the shared library
+        id: compile
+        run: python scripts/build.py build '${{ matrix.target }}'
+      - name: Save incremental compiler output
+        if: always() && steps.compile.outcome != 'skipped' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .local-build/output
+          key: ${{ steps.compile.outcome == 'success' && steps.keys.outputs.object_key || format('{0}-partial-{1}-{2}', steps.keys.outputs.object_key, github.run_id, github.run_attempt) }}
+
+      - name: Package the library, headers and licenses
+        run: python scripts/build.py package '${{ matrix.target }}'
+      - name: Upload directly to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            'dist/pdfium-${{ matrix.target }}.zip' \
+            'dist/pdfium-${{ matrix.target }}.zip.sha256' --clobber
+      - name: Retain the two most recent caches of each kind
+        if: always() && steps.dependencies.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_PREFIX: ${{ steps.keys.outputs.dependency_prefix }}
+          OBJECT_PREFIX: ${{ steps.keys.outputs.object_family }}
+        run: python scripts/prune_caches.py
+
+  publish:
+    name: Publish complete release
+    needs: [release, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish after both platform builds succeed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --draft=false --latest

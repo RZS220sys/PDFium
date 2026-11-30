@@ -9,6 +9,7 @@ pdf_enable_rust_bmp = false
 pdf_enable_rust_jpeg = false
 pdf_enable_rust_png = false
 enable_rust = false
+icu_use_data_file = false
 use_remoteexec = false
 use_siso = false
 symbol_level = 0

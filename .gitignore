@@ -1,0 +1,6 @@
+.local-build/
+.local-tmp/
+.local-private/
+dist/
+__pycache__/
+*.pyc
