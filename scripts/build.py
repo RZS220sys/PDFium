@@ -83,8 +83,32 @@ def dependency_key(target):
     return digest(inputs)
 
 
-def source_files():
-    return sorted(path for path in SOURCE.rglob("*") if path.is_file())
+def source_entries():
+    # Git already stores identities for committed/staged files. Do not read and
+    # hash the whole source tree again just to decide which inputs changed.
+    entries = {}
+    tracked = run(["git", "ls-files", "--stage", "-z", "--", "source"], capture=True)
+    for record in tracked.split("\0"):
+        if not record:
+            continue
+        metadata, path = record.split("\t", 1)
+        mode, identity, stage = metadata.split()
+        if stage != "0":
+            raise RuntimeError(f"Resolve the source conflict before building: {path}")
+        entries[path.removeprefix("source/")] = f"{mode}:{identity}"
+    changed = run(["git", "diff", "--name-only", "-z", "--", "source"], capture=True)
+    untracked = run(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "source"], capture=True)
+    for path in (changed + untracked).split("\0"):
+        if not path:
+            continue
+        relative = path.removeprefix("source/")
+        local = ROOT / path
+        if not local.is_file():
+            entries.pop(relative, None)
+            continue
+        info = local.stat()
+        entries[relative] = f"worktree:{info.st_mtime_ns}:{info.st_size}"
+    return entries
 
 
 def keys(target):
@@ -92,16 +116,12 @@ def keys(target):
     image = os.environ.get("ImageVersion", "local")
     prefix = f"pdfium-v1-{target}"
     dependencies = dependency_key(target)
-    content = hashlib.sha256()
-    for path in source_files() + sorted((ROOT / "config").glob("*.gn")):
-        content.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
-        content.update(path.read_bytes())
-    content.update(Path(__file__).read_bytes())
+    revision = os.environ.get("GITHUB_SHA") or run(["git", "rev-parse", "HEAD"], capture=True).strip()
     values = {
         "dependency_prefix": f"{prefix}-deps-",
         "dependency_key": f"{prefix}-deps-{dependencies}",
         "object_prefix": f"{prefix}-objects-{image}-{dependencies}-",
-        "object_key": f"{prefix}-objects-{image}-{dependencies}-{content.hexdigest()}",
+        "object_key": f"{prefix}-objects-{image}-{dependencies}-{revision}",
         "object_family": f"{prefix}-objects-",
     }
     output = os.environ.get("GITHUB_OUTPUT")
@@ -144,12 +164,15 @@ def bootstrap_depot():
 
 def overlay_source():
     manifest = WORKSPACE / "vendored-files.json"
-    previous = json.loads(manifest.read_text()) if manifest.is_file() else []
-    current = []
-    for path in source_files():
-        relative = path.relative_to(SOURCE).as_posix()
-        current.append(relative)
-        write_changed(PDFIUM / relative, path.read_bytes())
+    previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    if isinstance(previous, list):
+        previous = dict.fromkeys(previous)
+    current = source_entries()
+    for relative, identity in current.items():
+        destination = PDFIUM / relative
+        if previous.get(relative) != identity or not destination.is_file():
+            write_changed(destination, (SOURCE / relative).read_bytes())
+            shutil.copymode(SOURCE / relative, destination)
     # Remove only files previously copied from our own source snapshot.
     for relative in set(previous) - set(current):
         path = (PDFIUM / relative).resolve()
@@ -175,11 +198,15 @@ def prepare(target):
 
 def windows_args():
     vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    installation = run([vswhere, "-latest", "-version", "[17.0,18.0)", "-products", "*",
-                        "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                        "-property", "installationPath"], capture=True).strip()
-    if not installation:
-        raise RuntimeError("The Windows runner needs Visual Studio 2022 C++ tools.")
+    installations = json.loads(run(
+        [vswhere, "-latest", "-version", "[17.0,19.0)", "-products", "*",
+         "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-format", "json"],
+        capture=True,
+    ))
+    if not installations:
+        raise RuntimeError("The Windows runner needs Visual Studio 2022 or 2026 C++ tools.")
+    installation = installations[0]["installationPath"]
+    studio_version = installations[0]["catalog"]["productLineVersion"]
     sdk = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10"
     versions = [path.name for path in (sdk / "Include").glob("10.*")
                 if (path / "um/windows.h").is_file()
@@ -201,7 +228,7 @@ def windows_args():
         raise RuntimeError("Chromium's Windows SDK selection changed; review the SDK override.")
     values = {
         "visual_studio_path": Path(installation).as_posix(),
-        "visual_studio_version": "2022",
+        "visual_studio_version": studio_version,
         "windows_sdk_path": sdk.as_posix(),
         "windows_sdk_version": version,
         "wdk_path": sdk.as_posix(),
@@ -215,14 +242,12 @@ def restore_source_times(output):
     state_path = output / "source-times.json"
     previous = json.loads(state_path.read_text()) if state_path.is_file() else {}
     current = {}
-    for path in source_files():
-        relative = path.relative_to(SOURCE).as_posix()
+    for relative, identity in source_entries().items():
         copied = PDFIUM / relative
-        checksum = digest(copied.read_bytes())
         old = previous.get(relative)
-        modified = old[1] if old and old[0] == checksum else time.time_ns()
+        modified = old[1] if old and old[0] == identity else time.time_ns()
         os.utime(copied, ns=(modified, modified))
-        current[relative] = [checksum, modified]
+        current[relative] = [identity, modified]
     return state_path, current
 
 
