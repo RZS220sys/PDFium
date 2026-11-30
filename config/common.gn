@@ -1,0 +1,16 @@
+is_debug = false
+is_component_build = false
+pdf_is_standalone = false
+pdf_enable_v8 = false
+pdf_enable_xfa = false
+pdf_use_skia = false
+pdf_enable_fontations = false
+pdf_enable_rust_bmp = false
+pdf_enable_rust_jpeg = false
+pdf_enable_rust_png = false
+enable_rust = false
+use_remoteexec = false
+use_siso = false
+symbol_level = 0
+is_official_build = true
+chrome_pgo_phase = 0
