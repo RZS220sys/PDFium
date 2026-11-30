@@ -1,2 +1,3 @@
+# wgodot-changes::file
 target_os = "win"
 target_cpu = "x64"

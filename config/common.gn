@@ -1,3 +1,4 @@
+# wgodot-changes::file
 is_debug = false
 is_component_build = false
 pdf_is_standalone = false

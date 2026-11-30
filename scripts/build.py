@@ -1,3 +1,4 @@
+# wgodot-changes::file
 import argparse
 import hashlib
 import json
@@ -197,6 +198,25 @@ def prepare(target):
     marker.write_text(wanted)
 
 
+def replace_marked_line(code, originals, replacement):
+    lines = code.splitlines(keepends=True)
+    matches = [index for index, line in enumerate(lines)
+               if any(value in line for value in (*originals, replacement))]
+    if len(matches) != 1:
+        raise RuntimeError(f"Upstream override changed; review the patch for {originals!r}.")
+    index = matches[0]
+    line = lines[index]
+    for original in originals:
+        line = line.replace(original, replacement)
+    if index > 0 and lines[index - 1].strip() == "# wgodot-changes::begin":
+        lines[index] = line
+    else:
+        indent = line[:len(line) - len(line.lstrip())]
+        lines[index] = (indent + "# wgodot-changes::begin\n" + line
+                        + indent + "# wgodot-changes::end\n")
+    return "".join(lines)
+
+
 def windows_args():
     vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
     installations = json.loads(run(
@@ -221,12 +241,7 @@ def windows_args():
     original = "args.append(SDK_VERSION)"
     replacement = 'args.append(os.environ.get("PDFIUM_WINDOWS_SDK_VERSION", SDK_VERSION))'
     code = setup.read_text(encoding="utf-8")
-    if original in code:
-        if code.count(original) != 1:
-            raise RuntimeError("Chromium's Windows SDK selection changed; review the SDK override.")
-        write_changed(setup, code.replace(original, replacement).encode())
-    elif replacement not in code:
-        raise RuntimeError("Chromium's Windows SDK selection changed; review the SDK override.")
+    write_changed(setup, replace_marked_line(code, (original,), replacement).encode())
     # Use the system runtime directories, as Chromium does for local installs.
     # GN requires a string here and drops empty arguments on Windows.
     studio_config = PDFIUM / "build/config/win/visual_studio_version.gni"
@@ -234,17 +249,14 @@ def windows_args():
     runtime_dirs = ";".join((Path(os.environ["SystemRoot"]) / name).as_posix()
                             for name in ("System32", "SysWOW64"))
     runtime_assignment = f"visual_studio_runtime_dirs = {json.dumps(runtime_dirs)}"
-    for original in ("visual_studio_runtime_dirs = []", 'visual_studio_runtime_dirs = ""'):
-        code = code.replace(original, runtime_assignment)
-    if runtime_assignment not in code:
-        raise RuntimeError("Chromium's runtime directory selection changed; review the override.")
+    code = replace_marked_line(code, ("visual_studio_runtime_dirs = []", 'visual_studio_runtime_dirs = ""'), runtime_assignment)
     write_changed(studio_config, code.encode())
     # Chromium's private SDK has newer NTDDI constants than the public runner.
     # Use the installed SDK's own API level instead of an undefined identifier.
     sdk_config = PDFIUM / "build/config/win/BUILD.gn"
     code = sdk_config.read_text(encoding="utf-8")
-    write_changed(sdk_config, code.replace("NTDDI_VERSION=NTDDI_WIN11_BR",
-                                          "NTDDI_VERSION=WDK_NTDDI_VERSION").encode())
+    write_changed(sdk_config, replace_marked_line(code, ("NTDDI_VERSION=NTDDI_WIN11_BR",),
+                                                "NTDDI_VERSION=WDK_NTDDI_VERSION").encode())
     os.environ["SOURCE_DATE_EPOCH"] = run(["git", "show", "-s", "--format=%ct", "HEAD"], capture=True).strip()
     values = {
         "visual_studio_path": Path(installation).as_posix(),

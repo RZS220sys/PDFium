@@ -1,3 +1,4 @@
+# wgodot-changes::file
 import json
 import os
 import subprocess
