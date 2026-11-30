@@ -239,6 +239,12 @@ def windows_args():
     if runtime_assignment not in code:
         raise RuntimeError("Chromium's runtime directory selection changed; review the override.")
     write_changed(studio_config, code.encode())
+    # Chromium's private SDK has newer NTDDI constants than the public runner.
+    # Use the installed SDK's own API level instead of an undefined identifier.
+    sdk_config = PDFIUM / "build/config/win/BUILD.gn"
+    code = sdk_config.read_text(encoding="utf-8")
+    write_changed(sdk_config, code.replace("NTDDI_VERSION=NTDDI_WIN11_BR",
+                                          "NTDDI_VERSION=WDK_NTDDI_VERSION").encode())
     os.environ["SOURCE_DATE_EPOCH"] = run(["git", "show", "-s", "--format=%ct", "HEAD"], capture=True).strip()
     values = {
         "visual_studio_path": Path(installation).as_posix(),
