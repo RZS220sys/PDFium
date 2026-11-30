@@ -24,6 +24,25 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def archive_tree_digest(archive):
+    # Gitiles timestamps every archive at request time. Verify its source tree,
+    # including executable bits and symlink destinations, instead of tar metadata.
+    entries = []
+    for entry in sorted(archive.getmembers(), key=lambda item: item.name):
+        if entry.isdir():
+            continue
+        if entry.isfile():
+            payload = digest(archive.extractfile(entry).read())
+            kind = "file"
+        elif entry.issym():
+            payload = entry.linkname
+            kind = "symlink"
+        else:
+            raise RuntimeError(f"Unexpected source archive entry: {entry.name}")
+        entries.append([entry.name, kind, entry.mode & 0o111, payload])
+    return digest(json.dumps(entries, separators=(",", ":")).encode())
+
+
 def write_changed(path, data):
     if path.is_file() and path.read_bytes() == data:
         return
@@ -59,7 +78,7 @@ def gclient_config(target):
 def dependency_key(target):
     inputs = (SOURCE / "DEPS").read_bytes()
     inputs += UPSTREAM["depot_tools_revision"].encode()
-    inputs += UPSTREAM["depot_tools_archive_sha256"].encode()
+    inputs += UPSTREAM["depot_tools_tree_sha256"].encode()
     inputs += gclient_config(target).encode()
     return digest(inputs)
 
@@ -112,12 +131,13 @@ def bootstrap_depot():
         run(["curl", "--fail", "--location", "--retry", "3", "--output", archive,
              "https://chromium.googlesource.com/chromium/tools/depot_tools/"
              f"+archive/{revision}.tar.gz"])
-    if digest(archive.read_bytes()) != UPSTREAM["depot_tools_archive_sha256"]:
-        raise RuntimeError(f"Upstream depot_tools archive hash mismatch: {archive}")
-    # This directory is solely the downloaded toolchain, never the owner checkout.
-    if DEPOT.exists():
-        shutil.rmtree(DEPOT)
     with tarfile.open(archive) as package:
+        actual = archive_tree_digest(package)
+        if actual != UPSTREAM["depot_tools_tree_sha256"]:
+            raise RuntimeError(f"Upstream depot_tools source tree hash mismatch: {actual}")
+        # This directory is solely the downloaded toolchain, never the owner checkout.
+        if DEPOT.exists():
+            shutil.rmtree(DEPOT)
         package.extractall(DEPOT, filter="data")
     marker.write_text(revision)
 
