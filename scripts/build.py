@@ -119,7 +119,8 @@ def keys(target):
     revision = os.environ.get("GITHUB_SHA") or run(["git", "rev-parse", "HEAD"], capture=True).strip()
     values = {
         "dependency_prefix": f"{prefix}-deps-",
-        "dependency_key": f"{prefix}-deps-{dependencies}",
+        # Seed the Git-identity source index from older dependency snapshots once.
+        "dependency_key": f"{prefix}-deps-{dependencies}-source-index-v2",
         "object_prefix": f"{prefix}-objects-{image}-{dependencies}-",
         "object_key": f"{prefix}-objects-{image}-{dependencies}-{revision}",
         "object_family": f"{prefix}-objects-",
@@ -226,12 +227,20 @@ def windows_args():
         write_changed(setup, code.replace(original, replacement).encode())
     elif replacement not in code:
         raise RuntimeError("Chromium's Windows SDK selection changed; review the SDK override.")
+    # Chromium's explicit-install branch supplies a list to exec_script's string
+    # argument vector. Static-CRT PDFium needs no copied runtime directories.
+    studio_config = PDFIUM / "build/config/win/visual_studio_version.gni"
+    code = studio_config.read_text(encoding="utf-8")
+    write_changed(studio_config, code.replace("visual_studio_runtime_dirs = []",
+                                             'visual_studio_runtime_dirs = ""').encode())
+    os.environ["SOURCE_DATE_EPOCH"] = run(["git", "show", "-s", "--format=%ct", "HEAD"], capture=True).strip()
     values = {
         "visual_studio_path": Path(installation).as_posix(),
         "visual_studio_version": studio_version,
         "windows_sdk_path": sdk.as_posix(),
         "windows_sdk_version": version,
         "wdk_path": sdk.as_posix(),
+        "compute_build_timestamp": "//build_overrides/build_timestamp.py",
     }
     return "".join(f"{key} = {json.dumps(value)}\n" for key, value in values.items())
 
